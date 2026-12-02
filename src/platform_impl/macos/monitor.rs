@@ -300,8 +300,9 @@ impl MonitorHandle {
                 } else {
                     let array_count = CFArrayGetCount(array);
                     let modes: Vec<_> = (0..array_count)
-                        .map(move |i| {
-                            let mode = CFArrayGetValueAtIndex(array, i) as *mut _;
+                        .map(move |i| CFArrayGetValueAtIndex(array, i) as ffi::CGDisplayModeRef)
+                        .filter(|&mode| is_settable(mode))
+                        .map(|mode| {
                             ffi::CGDisplayModeRetain(mode);
                             mode
                         })
@@ -363,6 +364,15 @@ impl MonitorHandle {
             }
         })
     }
+}
+
+/// Whether macOS can set the display mode. A display can list modes that are valid but not safe,
+/// and `CGDisplaySetDisplayMode` fails on them. GLFW keeps the same modes.
+unsafe fn is_settable(mode: ffi::CGDisplayModeRef) -> bool {
+    let flags = unsafe { ffi::CGDisplayModeGetIOFlags(mode) };
+    let required = ffi::kDisplayModeValidFlag | ffi::kDisplayModeSafeFlag;
+    let rejected = ffi::kDisplayModeInterlacedFlag | ffi::kDisplayModeStretchedFlag;
+    flags & required == required && flags & rejected == 0
 }
 
 pub(crate) fn get_display_id(screen: &NSScreen) -> u32 {
