@@ -1354,7 +1354,7 @@ impl WindowDelegate {
             // that dropped out during a video mode change.
             let Some(new_screen) = monitor.ns_screen(mtm) else {
                 warn!(
-                    monitor = monitor.name(),
+                    display_id = monitor.native_identifier(),
                     "Tried to enter fullscreen on a monitor that is no longer available"
                 );
                 return;
