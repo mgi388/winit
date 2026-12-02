@@ -119,6 +119,12 @@ pub(crate) struct State {
     // or windowWillExitFullScreen and windowDidExitFullScreen.
     // We must not toggle fullscreen when this is true.
     in_fullscreen_transition: Cell<bool>,
+    /// The frame of the window from before it entered fullscreen.
+    frame_before_fullscreen: Cell<Option<NSRect>>,
+    /// Whether exclusive fullscreen changed the video mode since the window entered fullscreen.
+    /// The change can move and resize the window to fit the smaller screen, so the window takes
+    /// `frame_before_fullscreen` again when it leaves fullscreen.
+    video_mode_changed: Cell<bool>,
     standard_frame: Cell<Option<NSRect>>,
     is_simple_fullscreen: Cell<bool>,
     saved_style: Cell<Option<NSWindowStyleMask>>,
@@ -232,7 +238,12 @@ declare_class!(
         fn window_will_enter_fullscreen(&self, _: Option<&AnyObject>) {
             trace_scope!("windowWillEnterFullScreen:");
 
-            self.ivars().maximized.set(self.is_zoomed());
+            // Exclusive fullscreen records the state of the window in `set_fullscreen`, before the
+            // video mode change can move and resize the window.
+            if !matches!(*self.ivars().fullscreen.borrow(), Some(Fullscreen::Exclusive(_))) {
+                self.ivars().maximized.set(self.is_zoomed());
+                self.ivars().frame_before_fullscreen.set(Some(self.window().frame()));
+            }
             let mut fullscreen = self.ivars().fullscreen.borrow_mut();
             match &*fullscreen {
                 // Exclusive mode sets the state in `set_fullscreen` as the user
@@ -731,6 +742,8 @@ impl WindowDelegate {
             fullscreen: RefCell::new(None),
             target_fullscreen: RefCell::new(None),
             in_fullscreen_transition: Cell::new(false),
+            frame_before_fullscreen: Cell::new(None),
+            video_mode_changed: Cell::new(false),
             standard_frame: Cell::new(None),
             is_simple_fullscreen: Cell::new(false),
             saved_style: Cell::new(None),
@@ -1230,6 +1243,12 @@ impl WindowDelegate {
         let mask = self.saved_style();
 
         self.set_style_mask(mask);
+        let frame = self.ivars().frame_before_fullscreen.take();
+        if self.ivars().video_mode_changed.replace(false) {
+            if let Some(frame) = frame {
+                self.window().setFrame_display(frame, true);
+            }
+        }
         self.set_maximized(maximized);
     }
 
@@ -1356,6 +1375,12 @@ impl WindowDelegate {
 
             let display_id = video_mode.monitor().native_identifier();
 
+            // The video mode change can move and resize the window, so record its state first.
+            if old_fullscreen.is_none() {
+                self.ivars().maximized.set(self.is_zoomed());
+                self.ivars().frame_before_fullscreen.set(Some(self.window().frame()));
+            }
+
             let mut fade_token = ffi::kCGDisplayFadeReservationInvalidToken;
 
             if matches!(old_fullscreen, Some(Fullscreen::Borderless(_))) {
@@ -1410,6 +1435,8 @@ impl WindowDelegate {
                     unsafe { ffi::CGDisplayRelease(display_id) };
                 }
                 fallback_monitor = Some(video_mode.monitor());
+            } else {
+                self.ivars().video_mode_changed.set(true);
             }
 
             unsafe {
