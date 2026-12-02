@@ -1339,7 +1339,7 @@ impl WindowDelegate {
         // to that monitor before we toggle fullscreen (as `toggleFullScreen`
         // does not take a screen parameter, but uses the current screen)
         if let Some(ref fullscreen) = fullscreen {
-            let new_screen = match fullscreen {
+            let monitor = match fullscreen {
                 Fullscreen::Borderless(Some(monitor)) => monitor.clone(),
                 Fullscreen::Borderless(None) => {
                     if let Some(monitor) = self.current_monitor_inner() {
@@ -1349,12 +1349,19 @@ impl WindowDelegate {
                     }
                 },
                 Fullscreen::Exclusive(video_mode) => video_mode.monitor(),
-            }
-            .ns_screen(mtm)
-            .unwrap();
+            };
+            // The application can hold the handle of a monitor that went away, such as a monitor
+            // that dropped out during a video mode change.
+            let Some(new_screen) = monitor.ns_screen(mtm) else {
+                warn!(
+                    monitor = monitor.name(),
+                    "Tried to enter fullscreen on a monitor that is no longer available"
+                );
+                return;
+            };
 
-            let old_screen = self.window().screen().unwrap();
-            if old_screen != new_screen {
+            // A window that is off every screen has no screen.
+            if self.window().screen().as_ref() != Some(&new_screen) {
                 unsafe { self.window().setFrameOrigin(new_screen.frame().origin) };
             }
         }
