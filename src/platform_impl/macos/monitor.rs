@@ -302,10 +302,7 @@ impl MonitorHandle {
                     let modes: Vec<_> = (0..array_count)
                         .map(move |i| CFArrayGetValueAtIndex(array, i) as ffi::CGDisplayModeRef)
                         .filter(|&mode| is_settable(mode))
-                        .map(|mode| {
-                            ffi::CGDisplayModeRetain(mode);
-                            mode
-                        })
+                        .inspect(|&mode| ffi::CGDisplayModeRetain(mode))
                         .collect();
                     CFRelease(array as *const _);
                     modes
