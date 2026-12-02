@@ -1298,7 +1298,7 @@ impl WindowDelegate {
     }
 
     #[inline]
-    pub(crate) fn set_fullscreen(&self, fullscreen: Option<Fullscreen>) {
+    pub(crate) fn set_fullscreen(&self, mut fullscreen: Option<Fullscreen>) {
         let mtm = MainThreadMarker::from(self);
         let app = NSApplication::sharedApplication(mtm);
 
@@ -1340,6 +1340,7 @@ impl WindowDelegate {
             }
         }
 
+        let mut fallback_monitor = None;
         if let Some(Fullscreen::Exclusive(ref video_mode)) = fullscreen {
             // Note: `enterFullScreenMode:withOptions:` seems to do the exact
             // same thing as we're doing here (captures the display, sets the
@@ -1378,18 +1379,40 @@ impl WindowDelegate {
                         ffi::TRUE,
                     );
                 }
+            }
 
-                assert_eq!(ffi::CGDisplayCapture(display_id), ffi::kCGErrorSuccess);
+            let captured = unsafe { ffi::CGDisplayCapture(display_id) };
+            let result = if captured == ffi::kCGErrorSuccess {
+                unsafe {
+                    ffi::CGDisplaySetDisplayMode(
+                        display_id,
+                        video_mode.native_mode.0,
+                        std::ptr::null(),
+                    )
+                }
+            } else {
+                captured
+            };
+
+            if result != ffi::kCGErrorSuccess {
+                // The display can list a mode that it refuses to set, such as a
+                // mode that is not usable for the desktop. Fall back to
+                // borderless fullscreen on the same monitor instead of
+                // panicking.
+                warn!(
+                    error = result,
+                    "failed to set video mode, falling back to borderless fullscreen"
+                );
+                // Leaving an exclusive fullscreen releases its display below.
+                if captured == ffi::kCGErrorSuccess
+                    && !matches!(old_fullscreen, Some(Fullscreen::Exclusive(_)))
+                {
+                    unsafe { ffi::CGDisplayRelease(display_id) };
+                }
+                fallback_monitor = Some(video_mode.monitor());
             }
 
             unsafe {
-                let result = ffi::CGDisplaySetDisplayMode(
-                    display_id,
-                    video_mode.native_mode.0,
-                    std::ptr::null(),
-                );
-                assert!(result == ffi::kCGErrorSuccess, "failed to set video mode");
-
                 // After the display has been configured, fade back in
                 // asynchronously
                 if fade_token != ffi::kCGDisplayFadeReservationInvalidToken {
@@ -1405,6 +1428,13 @@ impl WindowDelegate {
                     );
                     ffi::CGReleaseDisplayFadeReservation(fade_token);
                 }
+            }
+        }
+
+        if let Some(monitor) = fallback_monitor {
+            fullscreen = Some(Fullscreen::Borderless(Some(monitor)));
+            if fullscreen == old_fullscreen {
+                return;
             }
         }
 
